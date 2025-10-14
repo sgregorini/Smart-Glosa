@@ -15,7 +15,7 @@ import { useEffect } from 'react'
 function BootScreen() {
   return (
     <div className="min-h-screen flex items-center justify-center">
-      <div className="animate-pulse text-gray-600 text-sm">Carregando…</div>
+      <div className="animate-pulse text-gray-600 text-sm">Carregando!…</div>
     </div>
   )
 }
