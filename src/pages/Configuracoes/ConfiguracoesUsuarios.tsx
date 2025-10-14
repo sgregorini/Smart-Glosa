@@ -125,16 +125,18 @@ export default function ConfiguracoesUsuarios() {
         return toast.error('Preencha Email e Nome.')
       }
       
-      const { data, error } = await supabase.functions.invoke('create-user', {
-        method: 'POST',
-        body: {
-          email: formData.email.trim(),
-          password: formData.password,
-          nome: formData.nome.trim(),
-          role_slug: formData.role_slug,
-          id_setor: formData.id_setor || null,
-        },
-      })
+      const requestBody: any = {
+        email: formData.email.trim(),
+        nome: formData.nome.trim(),
+        role_slug: formData.role_slug,
+        id_setor: formData.id_setor || null,
+      };
+
+      if (formData.password) {
+        requestBody.password = formData.password;
+      }
+
+      const { error } = await supabase.functions.invoke('create-user', { body: requestBody });
 
       if (error) {
         toast.error('Erro ao criar usuário', { description: error.message })
