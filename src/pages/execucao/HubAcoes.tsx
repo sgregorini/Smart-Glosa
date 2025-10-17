@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '@/lib/supabaseClient';
-import { Eye, Trash2, Pencil, Plus } from 'lucide-react';
+import { Eye, Trash2, Pencil, Plus, Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -16,9 +16,37 @@ import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover
 import ModalDetalhesAcao from '@/components/DetalhesAcaoModal';
 import ModalCriarEditarAcao from '@/components/ModalCriarEditarAcao';
 import ModalConfirmarExclusao from '@/components/ModalConfirmarExclusao';
+import * as XLSX from 'xlsx';
 
-import type { AcaoView, EtapaDetalhe, StatusAcaoTipo, Responsavel } from '@/types';
+import type { AcaoView, EtapaDetalhe, StatusAcaoTipo, Responsavel, Acao } from '@/types';
 import { useAuth } from '@/context/AuthContext';
+
+// NOVO: Função auxiliar para calcular o status derivado
+function getDerivedAcaoStatus(acao: AcaoView): string {
+  const totalEtapas = acao.total_etapas ?? 0;
+  
+  // Se não tem etapas, retorna o status manual que veio do banco
+  if (totalEtapas === 0) {
+    return acao.nm_status_acao || 'Pendente';
+  }
+
+  const concluidas = acao.etapas_concluidas ?? 0;
+
+  // Lógica para Ações com etapas
+  // (Idealmente, a view do banco de dados também deveria calcular 'etapas_em_atraso')
+  // Por agora, faremos uma verificação simples baseada no progresso.
+  if (concluidas === totalEtapas) {
+    return 'Concluído';
+  }
+  if (concluidas === 0 && (acao.progresso_percentual === 0 || acao.progresso_percentual == null)) {
+      // Assumimos que se o progresso é zero e nenhuma está concluída, está tudo pendente.
+      // Uma lógica mais refinada exigiria saber o status individual de cada etapa.
+      return 'Pendente';
+  }
+  // Para qualquer outro caso (em andamento, mistura de pendente/concluído)
+  return 'Em Andamento';
+}
+
 
 export default function HubAcoes() {
   const { user, role, responsavelId } = useAuth();
@@ -53,6 +81,7 @@ export default function HubAcoes() {
   // modal criar/editar
   const [modalAcaoAberto, setModalAcaoAberto] = useState(false);
 
+  const [loadingExport, setLoadingExport] = useState(false);
   // Atualiza a URL quando os filtros mudam
   useEffect(() => {
     const params = new URLSearchParams();
@@ -143,6 +172,168 @@ export default function HubAcoes() {
     setAcoes(acoesFormatadas || []);
     setTotalItems(count || 0);
     setLoading(false);
+  }
+
+  async function handleExportAcoes() {
+    setLoadingExport(true);
+    toast.info("Iniciando exportação...", { description: "Buscando todos os dados. Isso pode levar alguns instantes." });
+
+    try {
+      // 1. Buscar todas as ações (sem paginação) com os filtros aplicados
+      let acoesQuery = supabase.from('vw_acoes_detalhe').select('*, glosas_json:acoes_glosas(glosas:glosa_id(*)), operadoras_json:acoes_operadoras(operadoras:operadora_id(*))');
+      if (role && !['admin', 'manager'].includes(role)) {
+        acoesQuery = acoesQuery.eq('id_responsavel', responsavelId || '00000000-0000-0000-0000-000000000000');
+      }
+      if (statusFilter) acoesQuery = acoesQuery.eq('id_status_acao', statusFilter);
+      if (responsavelFilter) acoesQuery = acoesQuery.eq('id_responsavel', responsavelFilter);
+      if (searchTerm) acoesQuery = acoesQuery.ilike('acao_descricao', `%${searchTerm}%`);
+
+      const { data: todasAcoesRaw, error: acoesError } = await acoesQuery.order('created_at', { ascending: false });
+      if (acoesError) throw acoesError;
+
+      // Formata os dados para desaninhar os resultados dos joins
+      const todasAcoes = (todasAcoesRaw || []).map(acao => ({
+        ...acao,
+        glosas_json: acao.glosas_json.map((item: any) => item.glosas),
+        operadoras_json: acao.operadoras_json.map((item: any) => item.operadoras),
+      }));
+
+      // 2. Buscar todas as etapas
+      const { data: todasEtapas, error: etapasError } = await supabase.from('etapas').select('*, nm_responsavel:responsaveis(nome), nm_status_etapa:status_etapa_tipos(nome)');
+      if (etapasError) throw etapasError;
+
+      // 3. Montar a base de dados para exportação
+      const dataParaExportar = [];
+      const worksheetOptions = { 'outline': { summaryBelow: false } };
+
+      todasAcoes.forEach((acao, acaoIndex) => {
+        const acaoNumero = acaoIndex + 1;
+        // Adiciona a linha da Ação
+        dataParaExportar.push({
+          'Nº': acaoNumero.toString(),
+          'Nível': 'Ação', // Mantido para clareza
+          'Descrição': acao.acao_descricao,
+          'Causa Raiz': acao.causa_raiz,
+          'Responsável': acao.nm_responsavel,
+          'Área': acao.nm_setor,
+          'Prazo': acao.dt_termino_acao ? new Date(acao.dt_termino_acao).toLocaleDateString('pt-BR') : '',
+          'Status': getDerivedAcaoStatus(acao),
+          'Progresso (%)': acao.progresso_percentual || 0,
+          'Impacto (R$)': acao.vl_impacto,
+          'Convênios': acao.operadoras_json?.map(op => op.nome).join(', '),
+          'Glosas': acao.glosas_json?.map(g => g.codigo).join(', '),
+          'Observações': acao.observacoes,
+          'Data Início Real': '', // Campo vazio para Ação
+          'Data Fim Real': '',   // Campo vazio para Ação
+        });
+
+        const etapasDaAcao = todasEtapas.filter(etapa => etapa.id_acao === acao.id);
+
+        if (etapasDaAcao.length > 0) {
+          // Adiciona as linhas das Etapas
+          etapasDaAcao.forEach((etapa, etapaIndex) => {
+            const etapaNumero = `${acaoNumero}.${etapaIndex + 1}`;
+            dataParaExportar.push({
+              'Nº': etapaNumero,
+              'Nível': 'Etapa',
+              'Descrição': `    ${etapa.etapa_descricao}`,
+              'Causa Raiz': '', // Campo vazio para Etapa
+              'Responsável': etapa.nm_responsavel?.nome,
+              'Área': '', // Campo vazio para Etapa
+              'Prazo': etapa.dt_termino_etapa ? new Date(etapa.dt_termino_etapa).toLocaleDateString('pt-BR') : '',
+              'Status': etapa.nm_status_etapa?.nome,
+              'Progresso (%)': etapa.porcentagem_conclusao_etapa || 0,
+              'Impacto (R$)': '', // Campo vazio para Etapa
+              'Convênios': '',   // Campo vazio para Etapa
+              'Glosas': '',      // Campo vazio para Etapa
+              'Observações': '', // Campo vazio para Etapa
+              'Data Início Real': etapa.dt_inicio_real ? new Date(etapa.dt_inicio_real).toLocaleDateString('pt-BR') : '',
+              'Data Fim Real': etapa.dt_fim_real ? new Date(etapa.dt_fim_real).toLocaleDateString('pt-BR') : '',
+            });
+          });
+
+          // Aplica o agrupamento (nível 1) para as linhas de etapa recém-adicionadas
+          const startIndex = dataParaExportar.length - etapasDaAcao.length;
+          for (let i = startIndex; i < dataParaExportar.length; i++) {
+            worksheetOptions[`!row${i}`] = { level: 1 };
+          }
+        }
+      });
+
+      const worksheet = XLSX.utils.json_to_sheet(dataParaExportar);
+      worksheet['!cols'] = [ 
+        { wch: 8 },  // Nº
+        { wch: 8 },  // Nível
+        { wch: 60 }, // Descrição
+        { wch: 40 }, // Causa Raiz
+        { wch: 25 }, // Responsável
+        { wch: 20 }, // Área
+        { wch: 12 }, // Prazo
+        { wch: 15 }, // Status
+        { wch: 15 }, // Progresso (%)
+        { wch: 15 }, // Impacto (R$)
+        { wch: 30 }, // Convênios
+        { wch: 30 }, // Glosas
+        { wch: 50 }, // Observações
+        { wch: 15 }, // Data Início Real
+        { wch: 15 }, // Data Fim Real
+      ];
+      worksheet['!outline'] = worksheetOptions.outline;
+      Object.assign(worksheet, worksheetOptions);
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Ações e Etapas");
+      XLSX.writeFile(workbook, "export_acoes_etapas.xlsx");
+
+      toast.success("Exportação concluída com sucesso!");
+    } catch (error: any) {
+      console.error("Erro na exportação:", error);
+      toast.error("Falha ao exportar os dados.", { description: error.message });
+    } finally {
+      setLoadingExport(false);
+    }
+  }
+
+  async function atualizarStatusEtapa(
+    etapaId: string,
+    novoStatus: 'andamento' | 'concluido' | 'reabrir',
+    acao: AcaoView,
+  ) {
+    // IDs dos status (obtidos do seu banco de dados)
+    const STATUS_PENDENTE_ACAO = 'c8c0b39a-4a87-4e67-97d8-9134a49a933d';
+    const STATUS_EM_ANDAMENTO_ACAO = 'a2b1c0d9-4a7e-4b8e-9c1a-5e9f8d7c6b5a';
+    const STATUS_EM_ANDAMENTO_ETAPA = '1d0abec2-697e-4c0b-aee5-5259b663858f';
+    const STATUS_CONCLUIDO_ETAPA = '804c998e-cbc0-487c-aeac-5adcf4b10e46';
+
+    const statusFinalEtapa = novoStatus === 'reabrir' ? 'andamento' : novoStatus;
+    const idStatusEtapa = statusFinalEtapa === 'andamento' ? STATUS_EM_ANDAMENTO_ETAPA : STATUS_CONCLUIDO_ETAPA;
+
+    const { error: errorEtapa } = await supabase
+      .from('etapas')
+      .update({ id_status_etapa: idStatusEtapa })
+      .eq('id', etapaId);
+
+    if (errorEtapa) {
+      toast.error('Erro ao atualizar a etapa.');
+      console.error('Erro na etapa:', errorEtapa);
+      return;
+    }
+    
+    // REMOVIDO: A lógica de atualizar a ação principal se torna desnecessária,
+    // pois o status dela agora é derivado automaticamente das etapas.
+    // A chamada `fetchAcoes()` abaixo já vai recarregar os dados com o novo status calculado.
+
+    toast.success('Status da etapa atualizado!');
+
+    fetchAcoes(); // Recarrega as ações para refletir a mudança de status
+    if (selected) {
+      // Recarrega as etapas no modal para mostrar a atualização imediatamente
+      setLoadingEtapas(true);
+      fetchEtapas(selected.id).then(etapas => {
+          setEtapasDaAcao(etapas);
+          setLoadingEtapas(false);
+      });
+    }
   }
 
   async function excluirAcaoComEtapas() {
@@ -244,7 +435,8 @@ export default function HubAcoes() {
   );
 
   const acoesConcluidasNaPagina = useMemo(
-    () => acoes.filter((a) => a.nm_status_acao === 'Concluído').length,
+    // ALTERADO: Usa a função de status derivado para uma contagem mais precisa
+    () => acoes.filter((a) => getDerivedAcaoStatus(a) === 'Concluído').length,
     [acoes]
   );
 
@@ -262,7 +454,7 @@ export default function HubAcoes() {
       case 'Em Andamento':
         color = 'bg-blue-100 text-blue-800';
         break;
-      case 'Em Atraso':
+      case 'Em Atraso': // Status novo
         color = 'bg-red-100 text-red-800';
         break;
       case 'Pendente':
@@ -317,14 +509,24 @@ export default function HubAcoes() {
           <Button variant="outline">Minhas ações</Button>
           <Button variant="default">Mapa de ações</Button>
         </div>
-        <Button
-          onClick={() => {
-            setAcaoParaEditar(null);
-            setModalAcaoAberto(true);
-          }}
-        >
-          <Plus className="mr-2" size={16} /> Nova Ação
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={handleExportAcoes}
+            disabled={loadingExport}
+          >
+            <Download className="mr-2 h-4 w-4" />
+            {loadingExport ? 'Exportando...' : 'Exportar'}
+          </Button>
+          <Button
+            onClick={() => {
+              setAcaoParaEditar(null);
+              setModalAcaoAberto(true);
+            }}
+          >
+            <Plus className="mr-2" size={16} /> Nova Ação
+          </Button>
+        </div>
       </div>
 
       <div className="flex gap-4 mt-4">
@@ -482,7 +684,8 @@ export default function HubAcoes() {
                   <td className="p-2 text-center">{acao.nm_responsavel || 'Sem responsável'}</td>
 
                   <td className="p-2 text-center">
-                    {renderStatusBadge(acao.nm_status_acao || 'Sem status')}
+                    {/* ALTERADO: Usa a função auxiliar para renderizar o status correto */}
+                    {renderStatusBadge(getDerivedAcaoStatus(acao))}
                   </td>
 
                   <td className="p-2 text-center">
@@ -554,6 +757,7 @@ export default function HubAcoes() {
         acao={selected}
         etapas={etapasDaAcao}
         loadingEtapas={loadingEtapas}
+        onUpdateEtapaStatus={atualizarStatusEtapa}
       />
 
       <ModalCriarEditarAcao

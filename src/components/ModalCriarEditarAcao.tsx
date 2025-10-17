@@ -22,7 +22,8 @@ import {
   SelectItem,
 } from '@/components/ui/select'
 import { Check, ChevronsUpDown, X } from 'lucide-react'
-import type { Acao, Responsavel } from '@/types'
+// ALTERADO: Importando AcaoView para ter acesso a total_etapas
+import type { Acao, Responsavel, AcaoView } from '@/types'
 import ModalAdicionarResponsavel from './ModalAdicionarResponsavel'
 
 // Tipos de opções
@@ -36,7 +37,8 @@ type SetorOption = { id: string; nome: string }
 interface ModalCriarEditarAcaoProps {
   open: boolean
   onClose: () => void
-  acao?: Acao | null
+  // ALTERADO: Ação pode ser do tipo AcaoView para receber o total de etapas
+  acao?: Acao | AcaoView | null
   onSave: () => void
 }
 
@@ -220,6 +222,15 @@ export default function ModalCriarEditarAcao({
   const [modalNovoResponsavel, setModalNovoResponsavel] = useState(false)
   const isEdit = !!acao
   const contentRef = useRef<HTMLDivElement | null>(null)
+  
+  // NOVO: Verifica se a ação tem etapas para desabilitar o campo de status
+  const hasEtapas = useMemo(() => {
+    if (isEdit && acao && 'total_etapas' in acao) {
+      return (acao as AcaoView).total_etapas > 0
+    }
+    return false
+  }, [acao, isEdit])
+
 
   // Reset centralizado
   function resetForm() {
@@ -316,7 +327,9 @@ export default function ModalCriarEditarAcao({
 
   async function handleSalvar() {
     const descOk = descricao.trim().length > 0
-    const statusOk = !!statusId
+    // ALTERADO: A validação de status só é necessária se a ação não tiver etapas
+    const statusOk = !!statusId || hasEtapas
+
     const respOk = !!responsavelId
 
     // Regras: na criação exige responsável; na edição não obriga
@@ -328,17 +341,22 @@ export default function ModalCriarEditarAcao({
       return
     }
 
-    const payload = {
+    const payload: Partial<Acao> = {
       acao_descricao: descricao.trim(),
       causa_raiz: causaRaiz || null,
       vl_impacto: impacto === '' ? null : impacto,
       dt_inicio_acao: dataInicio?.toISOString().slice(0, 10) ?? null,
       dt_termino_acao: dataFim?.toISOString().slice(0, 10) ?? null,
       observacoes: observacoes || null,
-      id_status_acao: statusId,
       id_responsavel: responsavelId || null,
       id_setor_responsavel: setorId || null,
     }
+    
+    // ALTERADO: Só atualiza o status se a ação não tiver etapas.
+    if (!hasEtapas) {
+        payload.id_status_acao = statusId;
+    }
+
 
     try {
       let acaoId: string
@@ -430,8 +448,9 @@ export default function ModalCriarEditarAcao({
           </div>
 
           <div className="col-span-3">
+            {/* ALTERADO: Lógica condicional para o campo de Status */}
             <Label>Status</Label>
-            <Select value={statusId} onValueChange={setStatusId}>
+            <Select value={statusId} onValueChange={setStatusId} disabled={hasEtapas}>
               <SelectTrigger>
                 <SelectValue placeholder="Selecione" />
               </SelectTrigger>
@@ -443,6 +462,11 @@ export default function ModalCriarEditarAcao({
                 ))}
               </SelectContent>
             </Select>
+            {hasEtapas && (
+              <p className="text-xs text-muted-foreground mt-1">
+                O status é gerenciado automaticamente pelas etapas.
+              </p>
+            )}
           </div>
 
           <div className="col-span-3">
