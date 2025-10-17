@@ -9,6 +9,7 @@ import { GanttChart as GanttIcon, ChevronDown, ChevronUp, Plus } from "lucide-re
 import { toast } from "sonner"
 import DetalhesAcaoModal from "@/components/DetalhesAcaoModal"
 import ModalCriarEditarAcao from "@/components/ModalCriarEditarAcao"
+import ModalCriarEditarEtapa from "@/components/ModalCriarEditarEtapa"
 import type { AcaoView, EtapaDetalhe, Responsavel, StatusAcaoTipo, Setor } from "@/types"
 import { Gantt, ViewMode, type Task, type Dependency, type OnRelationChange, type OnChangeTasksAction } from "@wamra/gantt-task-react"
 import "@wamra/gantt-task-react/dist/style.css"
@@ -72,6 +73,9 @@ export default function Cronograma() {
   const [etapasModal, setEtapasModal] = useState<EtapaDetalhe[]>([])
   const [loadingEtapasModal, setLoadingEtapasModal] = useState(false)
   const [modalCriarAcaoAberto, setModalCriarAcaoAberto] = useState(false)
+  
+  const [modalEtapa, setModalEtapa] = useState<{ open: boolean; etapa?: Partial<EtapaDetalhe> | null, idAcao?: string }>({ open: false });
+
 
   // ─────────────────────────────────────────────────────────────
   // FETCH DE DADOS
@@ -191,56 +195,87 @@ export default function Cronograma() {
     }
   }
 
-  const handleTasksChange = async (nextTasks: Task[], action: OnChangeTasksAction) => {
-    switch (action.type) {
-      case "expander-click":
-        if (action.task.type === "project") {
-          setCollapsedProjects(prev => ({ ...prev, [action.task.id]: !prev[action.task.id] }));
-        }
-        break;
-      
-      case "row-reorder": {
-        const { task } = action as any; // A biblioteca não tipa 'task' aqui, mas ele vem no payload
-        const newIndex = nextTasks.findIndex(t => t.id === task.id);
-
-        if (task.type === 'project') {
-            const projects = nextTasks.filter(t => t.type === 'project');
-            const updates = projects.map((p, index) => 
-              supabase.from('acoes').update({ acao_ordem: index + 1 }).eq('id', p.id)
-            );
-            const results = await Promise.all(updates);
-            if (results.some(res => res.error)) toast.error("Falha ao reordenar as ações.");
-            else toast.success("Ações reordenadas!");
-        } else if (task.type === 'task' && task.parent) {
-            const tasksInProject = nextTasks.filter(t => t.parent === task.parent);
-            const updates = tasksInProject.map((t, index) => 
-              supabase.from('etapas').update({ etapa_ordem: index + 1 }).eq('id', t.id)
-            );
-            const results = await Promise.all(updates);
-            if (results.some(res => res.error)) toast.error("Falha ao reordenar as etapas.");
-            else toast.success("Etapas reordenadas!");
-        }
-        await load(); // Recarrega para garantir consistência
-        break;
-      }
-
-      default:
-        // A biblioteca já atualiza o estado visualmente.
-        // Para outros eventos como 'delete', 'move', 'move-end', você pode adicionar lógica aqui.
-        // Por enquanto, apenas atualizamos o estado local para refletir a mudança visual.
-        // A persistência já é feita por onDateChange, onProgressChange, etc.
-        break;
+  const handleExpanderClick = (task: Task) => {
+    if (task.type === "project") {
+      setCollapsedProjects(prev => ({ ...prev, [task.id]: !prev[task.id] }));
     }
-    // A biblioteca espera que as tarefas sejam atualizadas no estado do React
-    // A função `load()` já faz isso, mas se a ação for puramente visual (como expandir),
-    // seria mais performático atualizar o estado localmente.
-    await load()
-  }
+  };
+
+  const handleTasksChange = async (nextTasks: readonly Task[], action: OnChangeTasksAction) => {
+    if (action.type === 'expandState_change') {
+      handleExpanderClick(action.payload.changedTask);
+      return;
+    }
+    
+    if (action.type === 'move_task_after' || action.type === 'move_task_before') {
+      const { task } = (action as any).payload;
+      if (!task) return;
+      
+      if (task.type === 'project') {
+          const projects = nextTasks.filter(t => t.type === 'project');
+          const updates = projects.map((p, index) => 
+            supabase.from('acoes').update({ acao_ordem: index + 1 }).eq('id', p.id)
+          );
+          const results = await Promise.all(updates);
+          if (results.some(res => res.error)) toast.error("Falha ao reordenar as ações.");
+          else toast.success("Ações reordenadas!");
+      } else if (task.type === 'task' && task.parent) {
+          const tasksInProject = nextTasks.filter(t => t.parent === task.parent);
+          const updates = tasksInProject.map((t, index) => 
+            supabase.from('etapas').update({ etapa_ordem: index + 1 }).eq('id', t.id)
+          );
+          const results = await Promise.all(updates);
+          if (results.some(res => res.error)) toast.error("Falha ao reordenar as etapas.");
+          else toast.success("Etapas reordenadas!");
+      }
+      await load();
+      return;
+    }
+  };
 
   const handleDoubleClick = (task: Task) => {
     const acaoId = task.type === "project" ? task.id : (task as CustomTask).parent
     if (acaoId) openAcaoModal(acaoId)
   }
+
+  const handleEditTask = (task: Task) => {
+    if (task.type === 'project') {
+      toast.info("Para editar a Ação, use o módulo de Ações.");
+    } else {
+      const etapa = etapas.find(e => e.id === task.id);
+      if (etapa) {
+        setModalEtapa({ open: true, etapa: etapa, idAcao: etapa.id_acao });
+      }
+    }
+  };
+
+  const handleDeleteTask = async (tasksToDelete: readonly (Task | { type: "empty" })[]) => {
+    const task = tasksToDelete[0];
+    if (!task || task.type === 'empty') return;
+
+    if (task.type === 'project') {
+      toast.warning("Não é possível excluir uma Ação (projeto) pelo cronograma.");
+      return;
+    }
+
+    if (!window.confirm(`Tem certeza que deseja excluir a etapa "${task.name}"?`)) {
+      return;
+    }
+
+    const { error } = await supabase.from('etapas').delete().eq('id', task.id);
+
+    if (error) {
+      toast.error("Falha ao excluir a etapa.");
+      console.error(error);
+    } else {
+      toast.success("Etapa excluída com sucesso!");
+      await load();
+    }
+  };
+
+  const handleAddTask = (task: Task) => {
+    setModalEtapa({ open: true, etapa: null, idAcao: task.id });
+  };
 
   // ─────────────────────────────────────────────────────────────
   // ABRIR MODAL DE AÇÃO
@@ -442,12 +477,11 @@ export default function Cronograma() {
             onRelationChange={handleRelationChange}
             onArrowDoubleClick={handleDependencyDelete}
             onChangeTasks={handleTasksChange}
+            onDelete={handleDeleteTask}
+            onEditTaskClick={handleEditTask}
+            onAddTaskClick={handleAddTask}
             onDoubleClick={handleDoubleClick}
             TooltipContent={({ task }) => <CustomTooltipContent task={task as CustomTask} />}
-            enableRowReorder={true}
-            enableTaskProgressEdit={true}
-            enableDateDrag={true}
-            enableRelations={true}
             enableDoubleClick={true}
             listCellWidth="250px"
             ganttHeight={650}
@@ -475,6 +509,23 @@ export default function Cronograma() {
           void load()
         }}
       />
+
+      {modalEtapa.open && (
+        <ModalCriarEditarEtapa
+          open={modalEtapa.open}
+          onClose={() => setModalEtapa({ open: false })}
+          onSave={() => {
+            setModalEtapa({ open: false });
+            void load();
+          }}
+          etapa={modalEtapa.etapa as EtapaDetalhe}
+          idAcao={modalEtapa.idAcao}
+          responsaveis={responsaveis}
+          onAbrirModalNovoResponsavel={() => {
+            toast.info("Funcionalidade para criar novo responsável ainda não implementada.")
+          }}
+        />
+      )}
     </div>
   )
 }
