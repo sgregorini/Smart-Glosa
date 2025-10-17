@@ -468,7 +468,7 @@ export default function Cronograma() {
       ) : tasks.length === 0 ? (
         <p className="text-center text-gray-500 py-10">Nenhum item encontrado com os filtros atuais.</p>
       ) : (
-        <div className="border rounded-lg overflow-hidden">
+        <div className="border rounded-lg overflow-hidden" style={{ height: '650px' }}>
           <Gantt
             tasks={tasks}
             viewMode={viewMode}
@@ -482,9 +482,6 @@ export default function Cronograma() {
             onAddTaskClick={handleAddTask}
             onDoubleClick={handleDoubleClick}
             TooltipContent={({ task }) => <CustomTooltipContent task={task as CustomTask} />}
-            enableDoubleClick={true}
-            listCellWidth="250px"
-            ganttHeight={650}
           />
         </div>
       )}
