@@ -23,7 +23,6 @@ interface ModalCriarEditarEtapaProps {
   etapa?: EtapaDetalhe | null // Adicionado para edição
 }
 
-const STATUS_PENDENTE_ETAPA = 'f5e906c02-ce9f-456f-9c44-5fa081539f90'
 const ID_NENHUM = '__NONE__'
 
 export default function ModalCriarEditarEtapa({
@@ -40,8 +39,21 @@ export default function ModalCriarEditarEtapa({
   const [dataInicio, setDataInicio] = useState<Date | undefined>()
   const [dataFim, setDataFim] = useState<Date | undefined>()
   const [loading, setLoading] = useState(false)
+  const [statusPendenteId, setStatusPendenteId] = useState<string>('')
 
   const isEdit = !!etapa
+
+  // Busca o ID do status "Pendente" de forma dinâmica ao abrir o modal
+  useEffect(() => {
+    if (!open) return
+
+    async function fetchStatusPendente() {
+      const { data, error } = await supabase.from('status_etapa_tipos').select('id').ilike('nome', '%pendente%').single()
+      if (error) console.error('Erro ao buscar status pendente:', error)
+      else if (data) setStatusPendenteId(data.id)
+    }
+    fetchStatusPendente()
+  }, [open])
 
   useEffect(() => {
     if (etapa) {
@@ -63,6 +75,13 @@ export default function ModalCriarEditarEtapa({
       alert('Descrição da etapa é obrigatória.')
       return
     }
+
+    if (!isEdit && !statusPendenteId) {
+      alert('Não foi possível determinar o status inicial da etapa. Tente novamente.')
+      setLoading(false)
+      return
+    }
+
     setLoading(true)
 
     if (isEdit && etapa) {
@@ -91,7 +110,7 @@ export default function ModalCriarEditarEtapa({
         return
       }
       const novaOrdem = (data?.[0]?.etapa_ordem ?? 0) + 1
-      const { error } = await supabase.from('etapas').insert({ id_acao: idAcao, etapa_descricao: descricao.trim(), etapa_ordem: novaOrdem, id_responsavel: responsavelId === ID_NENHUM ? null : responsavelId, id_status_etapa: STATUS_PENDENTE_ETAPA, dt_inicio_etapa: dataInicio?.toISOString().slice(0, 10) ?? null, dt_termino_etapa: dataFim?.toISOString().slice(0, 10) ?? null })
+      const { error } = await supabase.from('etapas').insert({ id_acao: idAcao, etapa_descricao: descricao.trim(), etapa_ordem: novaOrdem, id_responsavel: responsavelId === ID_NENHUM ? null : responsavelId, id_status_etapa: statusPendenteId, dt_inicio_etapa: dataInicio?.toISOString().slice(0, 10) ?? null, dt_termino_etapa: dataFim?.toISOString().slice(0, 10) ?? null })
       if (error) {
         console.error(error)
         alert('Erro ao salvar a etapa.')
